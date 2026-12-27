@@ -6,137 +6,111 @@ include 'cek_login.php';
 // Menyambungkan ke database (menyediakan variabel $koneksi)
 include 'koneksi.php';
 
+// Pesan sukses dari pesan.php (tampil satu kali)
+$pesan = $_SESSION['pesan'] ?? "";
+$tipe  = ($_SESSION['tipe'] ?? '') === 'success' ? 'success' : 'danger';
+unset($_SESSION['pesan'], $_SESSION['tipe']);
+
+// Penjual melihat SEMUA transaksi. Pembeli hanya melihat pesanannya sendiri.
+$penjual = (($_SESSION['peran'] ?? 'pembeli') === 'penjual');
+$id_user = (int) $_SESSION['user_id'];
+
 // ----------------------------------------------------------
-// MENGAMBIL RIWAYAT TRANSAKSI
-// Data berasal dari dua tabel (barang_masuk dan barang_keluar),
-// lalu digabung menjadi satu daftar memakai UNION ALL.
+// MENGAMBIL RIWAYAT PESANAN
+// JOIN = menyambungkan dengan tabel users supaya yang tampil nama pembeli, bukan hanya ID.
+// Untuk pembeli ditambahkan syarat WHERE id_user = ? (diisi aman oleh bind_param).
+// LIMIT 300 = hanya 300 transaksi terbaru, supaya halaman tetap ringan.
 // ----------------------------------------------------------
-$query = mysqli_query($koneksi, "
-    -- Bagian 1: semua transaksi barang masuk.
-    -- JOIN = menyambungkan dengan tabel barang supaya yang tampil nama barang, bukan hanya ID.
-    -- 'Barang Masuk' AS jenis = menambahkan kolom penanda jenis transaksi.
-    SELECT
-        bm.id_masuk AS id_transaksi,
-        bm.tanggal,
-        b.nama_barang,
-        'Barang Masuk' AS jenis,
-        bm.jumlah
-    FROM barang_masuk bm
-    JOIN barang b ON bm.id_barang = b.id_barang
+$syarat = $penjual ? "" : "WHERE p.id_user = ?";
 
-    -- UNION ALL = menggabungkan hasil bagian 1 dan bagian 2 menjadi satu daftar
-    UNION ALL
-
-    -- Bagian 2: semua transaksi barang keluar, dengan cara yang sama
-    SELECT
-        bk.id_keluar AS id_transaksi,
-        bk.tanggal,
-        b.nama_barang,
-        'Barang Keluar' AS jenis,
-        bk.jumlah
-    FROM barang_keluar bk
-    JOIN barang b ON bk.id_barang = b.id_barang
-
-    -- Urutan: tanggal terbaru di atas. Kalau tanggalnya sama,
-    -- transaksi dengan nomor lebih besar (lebih baru dicatat) di atas.
-    ORDER BY tanggal DESC, id_transaksi DESC
-");
-
-// Kalau query gagal, hentikan halaman dan tampilkan pesan.
-if (!$query) {
-    die("Terjadi kesalahan saat mengambil riwayat transaksi.");
+$stmt = mysqli_prepare($koneksi, "
+    SELECT p.id_pesanan, p.no_antrean, p.total, p.metode_bayar, p.status_bayar, p.status, p.created_at, u.nama
+    FROM pesanan p
+    JOIN users u ON u.id_user = p.id_user
+    $syarat
+    ORDER BY p.created_at DESC, p.id_pesanan DESC
+    LIMIT 300");
+if (!$penjual) {
+    mysqli_stmt_bind_param($stmt, "i", $id_user);
 }
+mysqli_stmt_execute($stmt);
+$daftar = mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC);
+
+// Isi tiap pesanan (menu yang dipesan), dikelompokkan per pesanan
+$stmt = mysqli_prepare($koneksi, "
+    SELECT d.id_pesanan, d.nama_menu, d.jumlah
+    FROM detail_pesanan d
+    JOIN pesanan p ON p.id_pesanan = d.id_pesanan
+    $syarat
+    ORDER BY d.id_detail");
+if (!$penjual) {
+    mysqli_stmt_bind_param($stmt, "i", $id_user);
+}
+mysqli_stmt_execute($stmt);
+$item_per_pesanan = [];
+foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $i) {
+    $item_per_pesanan[$i['id_pesanan']][] = $i['jumlah'] . '× ' . $i['nama_menu'];
+}
+
+// Label dan warna status. Tulisan DAN warna, supaya jelas juga untuk orang yang sulit membedakan warna.
+$label_status = [
+    'menunggu'  => ['Menunggu',      'text-bg-warning'],
+    'disiapkan' => ['Disiapkan',     'text-bg-info'],
+    'siap'      => ['Siap diambil',  'text-bg-success'],
+    'selesai'   => ['Selesai',       'text-bg-secondary'],
+];
+$label_metode = ['tunai' => 'Tunai', 'qris' => 'QRIS', 'ewallet' => 'E-wallet'];
+
+// Jumlah kolom tabel (penjual punya kolom tambahan "Pembeli"), dipakai untuk colspan
+$jumlah_kolom = $penjual ? 8 : 7;
 ?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
-    <!-- Agar huruf dan simbol tampil benar -->
     <meta charset="UTF-8">
-
-    <!-- Agar tampilan menyesuaikan layar HP / laptop -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="kampus-pagi.jpg">
+    <title><?= $penjual ? 'Riwayat Transaksi' : 'Pesanan Saya' ?> - My-Kantin</title>
 
-    <!-- Ikon kecil di tab browser -->
-    <link rel="icon" href="gudang.png">
-
-    <!-- Judul di tab browser -->
-    <title>Riwayat Transaksi - WMS</title>
-
-    <!-- Bootstrap CSS dari internet (CDN) -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
 
     <style>
-        /* Font Arial, ukuran tabel, ukuran label status, dan variabel warna
-           diatur di navbar.php. Di bawah ini hanya gaya khusus halaman ini. */
+        /* Font, ukuran tabel, dan variabel warna diatur di navbar.php. */
 
-        /* Hijau dan merah yang SAMA dengan halaman Barang Masuk dan Barang Keluar,
-           jadi warna selalu berarti hal yang sama di seluruh aplikasi */
-        :root {
-            --warna-masuk: #15803d;
-            --warna-keluar: #b91c1c;
-        }
+        .judul-halaman { color: var(--warna-gelap); font-weight: 800; }
 
-        /* Judul halaman: ungu gelap, tebal */
-        .judul-halaman {
-            color: var(--warna-gelap);
-            font-weight: 800;
-        }
-
-        /* Kotak pembungkus tabel: putih dengan garis ungu tebal di atas,
-           sama seperti halaman Data Barang */
+        /* Kotak pembungkus tabel: putih dengan garis oranye tebal di atas */
         .kotak-tabel {
             background-color: white;
             border: 1px solid #e5e7eb;
             border-top: 5px solid var(--warna-utama);
             border-radius: 14px;
             padding: 20px;
-            box-shadow: 0 4px 14px rgba(26, 16, 51, 0.08);
+            box-shadow: 0 4px 14px rgba(16, 38, 31, 0.08);
         }
 
-        /* Header tabel: ungu gelap dengan teks putih */
+        /* Header tabel: hijau gelap dengan teks putih */
         .kotak-tabel thead th {
             background-color: var(--warna-gelap);
             color: white;
             border-color: var(--warna-gelap);
         }
 
-        /* Saat kursor diarahkan ke satu baris, baris itu diberi latar ungu muda
-           supaya mata mudah mengikuti baris saat membaca ke samping */
-        .kotak-tabel tbody tr:hover > * {
-            background-color: #f3e8ff;
-        }
-
-        /* Label jenis transaksi: hijau untuk masuk, merah untuk keluar */
-        .badge-masuk {
-            background-color: var(--warna-masuk);
-            color: white;
-        }
-        .badge-keluar {
-            background-color: var(--warna-keluar);
-            color: white;
-        }
-
-        /* Angka jumlah: tebal. Diberi tanda + (masuk) atau - (keluar) dan warna,
-           jadi arah perubahan stok langsung terlihat */
-        .jumlah-masuk {
-            color: var(--warna-masuk);
-            font-weight: 700;
-        }
-        .jumlah-keluar {
-            color: var(--warna-keluar);
-            font-weight: 700;
-        }
+        /* Baris yang disorot kursor diberi latar krem muda */
+        .kotak-tabel tbody tr:hover > * { background-color: #fdebd9; }
     </style>
 </head>
 <body>
 
-    <!-- Memanggil navbar bersama dari navbar.php -->
     <?php include 'navbar.php'; ?>
 
-    <!-- container = konten dibatasi lebarnya dan berada di tengah -->
     <div class="container mt-4 mb-5">
 
-        <h1 class="judul-halaman mb-4">Riwayat Transaksi</h1>
+        <h1 class="judul-halaman mb-4"><?= $penjual ? 'Riwayat Transaksi' : 'Pesanan Saya' ?></h1>
+
+        <?php if ($pesan): ?>
+            <div class="alert alert-<?= $tipe ?>"><?= htmlspecialchars($pesan) ?></div>
+        <?php endif; ?>
 
         <div class="kotak-tabel">
 
@@ -149,61 +123,60 @@ if (!$query) {
                         <tr>
                             <th>No</th>
                             <th>Tanggal</th>
-                            <th>Nama Barang</th>
-                            <th>Jenis Transaksi</th>
-                            <th>Jumlah</th>
+                            <th>Antrean</th>
+                            <?php if ($penjual): ?><th>Pembeli</th><?php endif; ?>
+                            <th>Isi Pesanan</th>
+                            <th>Bayar</th>
+                            <th>Total</th>
+                            <th>Status</th>
                         </tr>
                     </thead>
 
                     <tbody>
 
-                    <?php
-                    // Nomor urut dimulai dari 1, bertambah setiap baris
-                    $no = 1;
+                    <?php $no = 1; ?>
 
-                    // Perulangan: satu baris tabel untuk setiap transaksi
-                    while ($row = mysqli_fetch_assoc($query)):
-                    ?>
+                    <!-- Perulangan: satu baris tabel untuk setiap pesanan -->
+                    <?php foreach ($daftar as $p): ?>
 
                         <tr>
-                            <!-- $no++ = tampilkan nomor, lalu naikkan 1 untuk baris berikutnya -->
                             <td><?= $no++; ?></td>
 
-                            <!-- Tanggal diubah dari format database (2026-10-11)
-                                 menjadi format Indonesia (11-10-2026) -->
-                            <td><?= date('d-m-Y', strtotime($row['tanggal'])); ?></td>
+                            <!-- Tanggal diubah dari format database menjadi format Indonesia (11-10-2026 14.30) -->
+                            <td><?= date('d-m-Y H.i', strtotime($p['created_at'])); ?></td>
 
-                            <!-- htmlspecialchars() mengamankan teks dari kode HTML berbahaya -->
-                            <td><?= htmlspecialchars($row['nama_barang']); ?></td>
+                            <td class="fw-bold"><?= htmlspecialchars($p['no_antrean']); ?></td>
 
-                            <!-- Label jenis transaksi: tulisan DAN warna,
-                                 supaya jelas juga untuk orang yang sulit membedakan warna -->
+                            <?php if ($penjual): ?>
+                                <td><?= htmlspecialchars($p['nama']); ?></td>
+                            <?php endif; ?>
+
+                            <td><?= htmlspecialchars(implode(', ', $item_per_pesanan[$p['id_pesanan']] ?? [])); ?></td>
+
                             <td>
-                                <?php if ($row['jenis'] == 'Barang Masuk'): ?>
-                                    <span class="badge badge-masuk">Barang Masuk</span>
+                                <?= $label_metode[$p['metode_bayar']] ?? ''; ?>
+                                <?php if ($p['status_bayar'] === 'lunas'): ?>
+                                    <span class="badge text-bg-success">Lunas</span>
                                 <?php else: ?>
-                                    <span class="badge badge-keluar">Barang Keluar</span>
+                                    <span class="badge text-bg-warning">Belum</span>
                                 <?php endif; ?>
                             </td>
 
-                            <!-- Jumlah dengan tanda + (masuk) atau - (keluar) -->
+                            <td class="fw-bold">Rp <?= number_format($p['total'], 0, ',', '.'); ?></td>
+
                             <td>
-                                <?php if ($row['jenis'] == 'Barang Masuk'): ?>
-                                    <span class="jumlah-masuk">+<?= (int) $row['jumlah']; ?></span>
-                                <?php else: ?>
-                                    <span class="jumlah-keluar">-<?= (int) $row['jumlah']; ?></span>
-                                <?php endif; ?>
+                                <?php $st = $label_status[$p['status']] ?? [$p['status'], 'text-bg-secondary']; ?>
+                                <span class="badge <?= $st[1] ?>"><?= htmlspecialchars($st[0]); ?></span>
                             </td>
                         </tr>
 
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
 
-                    <!-- Kalau belum ada transaksi sama sekali, tampilkan pesan satu baris penuh.
-                         colspan="5" = sel ini selebar 5 kolom. -->
-                    <?php if ($no === 1): ?>
+                    <!-- Kalau belum ada pesanan sama sekali, tampilkan pesan satu baris penuh. -->
+                    <?php if (!$daftar): ?>
                         <tr>
-                            <td colspan="5" class="text-center py-4" style="color: #4b5563;">
-                                Belum ada transaksi.
+                            <td colspan="<?= $jumlah_kolom ?>" class="text-center py-4" style="color: #4b5563;">
+                                Belum ada pesanan.
                             </td>
                         </tr>
                     <?php endif; ?>
@@ -218,8 +191,6 @@ if (!$query) {
 
     </div>
 
-    <!-- JavaScript Bootstrap, ditaruh di bawah agar halaman tampil lebih dulu.
-         Dipakai agar tombol hamburger di navbar bisa dibuka-tutup di HP -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js" integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
 </body>
 </html>

@@ -1,208 +1,264 @@
 <?php
-// Mengambil nama file halaman yang sedang dibuka, misalnya "barang.php".
-// Dipakai di bawah untuk menandai menu mana yang sedang aktif.
-$halaman = basename($_SERVER['PHP_SELF']);
+// Navbar + tema bersama My-Kantin. Dipanggil dengan include 'navbar.php' di dalam body.
+// Syarat: cek_login.php (session) dan koneksi.php ($koneksi) sudah di-include lebih dulu.
+// PENTING: jangan menulis tanda penutup PHP di dalam komentar satu baris.
+
+$peran_nav = $_SESSION['peran'] ?? 'pembeli';
+
+// Angka notifikasi belum dibaca. Dibungkus try/catch supaya halaman tetap jalan
+// kalau tabel notifikasi belum ada.
+$notif_nav = 0;
+if (isset($koneksi, $_SESSION['user_id'])) {
+    try {
+        $uid_nav = (int) $_SESSION['user_id'];
+        $stmt_nav = mysqli_prepare($koneksi, "SELECT COUNT(*) FROM notifikasi WHERE id_user = ? AND sudah_dibaca = 0");
+        mysqli_stmt_bind_param($stmt_nav, "i", $uid_nav);
+        mysqli_stmt_execute($stmt_nav);
+        mysqli_stmt_bind_result($stmt_nav, $notif_nav);
+        mysqli_stmt_fetch($stmt_nav);
+        mysqli_stmt_close($stmt_nav);
+    } catch (Throwable $e) {
+        $notif_nav = 0;
+    }
+}
+
+$halaman_nav = basename($_SERVER['PHP_SELF']);
+$nama_nav    = $_SESSION['nama'] ?? $_SESSION['username'] ?? '';
+$inisial_nav = mb_strtoupper(mb_substr($nama_nav, 0, 1, 'UTF-8'), 'UTF-8');
+
+// Daftar menu: file => label (berbeda untuk penjual dan pembeli)
+$menu_nav = ['menu.php' => 'Beranda'];
+if ($peran_nav === 'penjual') {
+    $menu_nav += [
+        'dashboard.php'      => 'Dashboard',
+        'pesanan_masuk.php'  => 'Pesanan masuk',
+        'pesanan_keluar.php' => 'Pesanan keluar',
+        'riwayat.php'        => 'Riwayat',
+        'kelola_menu.php'    => 'Kelola menu',
+    ];
+} else {
+    $menu_nav += [
+        'pesan.php'    => 'Pesan',
+        'riwayat.php'  => 'Pesanan saya',
+    ];
+}
+$menu_nav += ['notifikasi.php' => 'Notifikasi'];
 ?>
+<script>
+/* Pasang tema SEBELUM halaman tampil supaya tidak berkedip.
+   Aturan sama dengan login.php dan menu.php: pilihan manual, kalau belum ada ikuti jam. */
+(function () {
+    var r = document.documentElement, t = null;
+    try { t = localStorage.getItem('tema'); } catch (e) {}
+    if (t !== 'pagi' && t !== 'malam') {
+        var j = new Date().getHours();
+        t = (j >= 6 && j < 18) ? 'pagi' : 'malam';
+    }
+    r.setAttribute('data-tema', t);
+    r.setAttribute('data-bs-theme', t === 'malam' ? 'dark' : 'light');
+})();
+</script>
+
 <style>
-    /* Variabel warna, SAMA dengan menu.php dan login.php.
-       Ditulis lagi di sini supaya navbar tetap berwarna benar
-       di halaman yang belum punya variabel ini. */
+    /* ===== WARNA (mode pagi = terang, mode malam = gelap) ===== */
     :root {
-        --warna-utama: #7c3aed;   /* ungu terang */
-        --warna-gelap: #1a1033;   /* ungu sangat gelap */
-        --warna-aksen: #fbbf24;   /* kuning */
+        --warna-utama: #c2410c;
+        --warna-gelap: #10261f;
+        --warna-aksen: #f4b942;
+        --latar: #fbf6ee;
+        --teks: #10261f;
+        --redup: #5d665f;
+        --garis: #e5e7eb;
+        --kartu: #ffffff;
+        --hover: #fdebd9;
+        --bayang: 0 6px 22px rgba(16, 38, 31, 0.09);
+    }
+    :root[data-tema="malam"] {
+        --latar: #0e1a15;
+        --teks: #f2efe6;
+        --redup: #a9b5ad;
+        --garis: #27413a;
+        --kartu: #15271f;
+        --hover: rgba(194, 65, 12, 0.22);
+        --bayang: 0 6px 22px rgba(0, 0, 0, 0.4);
     }
 
-    /* Navbar ungu gelap dengan garis ungu di bawahnya.
-       position: sticky + top: 0 = navbar menempel di atas layar saat halaman di-scroll.
-       (Sebelumnya top: 3px membuat ada celah 3px di atas navbar.)
-       z-index tinggi = navbar selalu tampil di atas isi halaman. */
-    .navbar-wms {
-        font-family: Arial, Helvetica, sans-serif;
-        background-color: var(--warna-gelap);
-        border-bottom: 2px solid var(--warna-utama);
+    body {
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+        font-size: 16px;
+        line-height: 1.5;
+        color: var(--teks);
+        background:
+            radial-gradient(900px 420px at 8% -8%, rgba(194, 65, 12, 0.16), transparent 70%),
+            radial-gradient(700px 360px at 100% 0%, rgba(244, 185, 66, 0.10), transparent 70%),
+            var(--latar);
+        background-attachment: fixed;
+        transition: background-color 0.4s, color 0.4s;
+    }
+
+    /* Judul halaman bergaya serif, sama dengan beranda */
+    .judul-halaman, .judul-kelompok, .judul-kategori {
+        font-family: Georgia, "Times New Roman", serif;
+        letter-spacing: -0.3px;
+    }
+    .judul-halaman { font-size: clamp(1.7rem, 4vw, 2.3rem); }
+
+    /* Teks yang tadinya hijau gelap / abu-abu tetap terbaca di mode malam */
+    .judul-halaman, .judul-kelompok, .judul-kategori, .no-antrean,
+    .kartu-angka .angka, .ringkasan .total, [style*="var(--warna-gelap)"] { color: var(--teks) !important; }
+    [style*="#4b5563"], [style*="#166534"] { color: var(--redup) !important; }
+    .kartu-angka .judul-kartu, .kartu-angka .keterangan, .baris-menu .harga,
+    .kartu-pesanan .waktu, .kartu-notif .waktu, .petunjuk { color: var(--redup); }
+
+    .table { --bs-table-bg: transparent; }
+    .table, .table > :not(caption) > * > * { color: var(--teks); border-color: var(--garis); }
+    .btn-outline-secondary { color: var(--redup); border-color: var(--garis); }
+
+    /* ===== KARTU: sudut membulat, bayangan lembut, sedikit naik saat disentuh ===== */
+    .kotak-tabel, .kotak-form, .kartu-angka, .kotak-daftar, .kotak-ringkas, .kotak-filter,
+    .kartu-pesanan, .baris-menu, .kotak-bayar, .kartu-notif, .kotak-menipis, .ringkasan {
+        background: var(--kartu);
+        color: var(--teks);
+        border-color: var(--garis);
+        border-radius: 18px;
+        box-shadow: var(--bayang);
+        transition: transform 0.2s, box-shadow 0.2s, background-color 0.4s;
+    }
+    .ringkasan { border-radius: 18px 18px 0 0; }
+    @media (hover: hover) { .kartu-angka:hover, .kartu-pesanan:hover, .baris-menu:hover, .kartu-notif:hover { transform: translateY(-2px); } }   /* hanya untuk mouse; di HP hover 'menempel' setelah diketuk */
+    .kartu-notif.baru { background: rgba(244, 185, 66, 0.14); }
+
+    /* Tabel: header hijau gelap, baris disorot lembut */
+    .kotak-tabel thead th, .kotak-daftar thead th, .kotak-menipis thead th {
+        background: var(--warna-gelap); color: #fff; border-color: var(--warna-gelap);
+    }
+    .kotak-tabel tbody tr:hover > * { background-color: var(--hover) !important; }
+
+    /* ===== TOMBOL ===== */
+    .btn-wms, .btn-proses:not(.siap) {
+        background-image: linear-gradient(135deg, #c2410c, #d9531a);
+        border: none;
+        color: #fff;
+    }
+    .btn-wms-garis {
+        background: transparent;
+        border-color: var(--warna-utama);
+        color: var(--warna-utama);
+    }
+    :root[data-tema="malam"] .btn-wms-garis { color: #fdba74; border-color: #fb923c; }
+    .btn-wms-garis:hover { background: var(--warna-utama); color: #fff; }
+    .stepper button { background: transparent; }
+    .stepper input { background: transparent; color: inherit; border-color: var(--garis); }
+    .kotak-form .form-control, .kotak-form .form-select, .kotak-filter .form-control { border-radius: 10px; min-height: 46px; }
+
+    /* ===== NAVBAR ===== */
+    .navbar-kantin {
         position: sticky;
         top: 0;
-        z-index: 1000;
+        z-index: 1030;
+        background: rgba(16, 38, 31, 0.9);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 2px solid var(--warna-utama);
     }
-
-    /* Tulisan logo "WMS": kuning, tebal, huruf berjarak */
-    .navbar-wms .navbar-brand {
-        font-weight: 800;
-        letter-spacing: 2px;
-        color: var(--warna-aksen);
-    }
-
-    /* Ukuran link menu: sekitar 17px, area klik diperluas dengan padding.
-       transition = perubahan warna berjalan halus saat kursor diarahkan. */
-    .navbar-wms .nav-link {
-        font-size: 1.05rem;
-        padding: 10px 14px;
-        border-radius: 8px;
-        margin: 0 2px;
-        transition: background-color 0.2s;
-    }
-
-    /* Saat kursor diarahkan ke link menu: latar ungu transparan.
-       Menggantikan aturan lama "nav a:hover { background-color: grey }"
-       yang juga ikut mengenai semua link lain di dalam <nav>. */
-    .navbar-wms .nav-link:hover {
-        background-color: rgba(124, 58, 237, 0.45);
-    }
-
-    /* Menu halaman yang sedang dibuka diberi latar ungu dan teks tebal,
-       supaya user tahu sedang berada di halaman mana */
-    .navbar-wms .nav-link.active {
-        background-color: var(--warna-utama);
-        font-weight: 700;
-        color: white;
-    }
-
-    /* Tombol Logout: garis kuning, bulat.
-       Saat kursor diarahkan, terisi kuning penuh dengan teks ungu gelap. */
-    .btn-logout {
-        color: var(--warna-aksen);
-        border: 2px solid var(--warna-aksen);
+    .navbar-kantin .navbar-brand { font-weight: 800; letter-spacing: 2px; color: var(--warna-aksen); }
+    .navbar-kantin .nav-link {
+        padding: 8px 16px;
+        margin: 2px;
         border-radius: 50px;
-        padding: 8px 20px;
-        font-weight: 600;
+        color: rgba(255, 255, 255, 0.82);
         transition: background-color 0.2s, color 0.2s;
     }
-    .btn-logout:hover {
-        background-color: var(--warna-aksen);
-        color: var(--warna-gelap);
-    }
-
-    /* ==========================================================
-       PENGATURAN UMUM UNTUK SELURUH HALAMAN
-       Karena navbar.php dipanggil di setiap halaman, aturan di bawah ini
-       otomatis berlaku di semua halaman: font Arial dan ukuran yang
-       nyaman dibaca. (Nanti bisa dipindah ke file style.css sendiri.)
-       ========================================================== */
-
-    /* Font Arial untuk seluruh isi halaman, bukan hanya navbar */
-    body {
-        font-family: Arial, Helvetica, sans-serif;
-        font-size: 16px;      /* ukuran teks dasar */
-        line-height: 1.5;     /* jarak antar baris */
-    }
-
-    /* Isi tabel: ukuran 16px dengan jarak sel yang lebih lega */
-    .table {
-        font-size: 1rem;
-    }
-    .table td, .table th {
-        padding: 12px 10px;
-    }
-
-    /* Label di atas kolom form: sedikit lebih besar dan tebal */
-    .form-label {
-        font-size: 1rem;
+    .navbar-kantin .nav-link:hover { background: rgba(194, 65, 12, 0.45); color: #fff; }
+    .navbar-kantin .nav-link.active {
+        background: linear-gradient(135deg, #c2410c, #d9531a);
+        color: #fff;
         font-weight: 600;
     }
+    .navbar-kantin .badge { vertical-align: middle; }
 
-    /* Kolom input dan dropdown: tinggi minimal 44px supaya mudah diklik */
-    .form-control, .form-select {
-        font-size: 1rem;
+    .chip-user { display: flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; }
+    .chip-user .avatar {
+        width: 34px; height: 34px;
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 50%;
+        background: var(--warna-aksen);
+        color: var(--warna-gelap);
+        font-weight: 800;
+    }
+    .btn-tema-nav, .btn-logout {
         min-height: 44px;
+        padding: 6px 18px;
+        border-radius: 50px;
+        font-weight: 600;
+        background: transparent;
+        transition: background-color 0.2s, color 0.2s;
     }
+    .btn-tema-nav { border: 2px solid rgba(255, 255, 255, 0.4); color: #fff; }
+    .btn-tema-nav:hover { background: rgba(255, 255, 255, 0.15); }
+    .btn-logout { border: 2px solid var(--warna-aksen); color: var(--warna-aksen); display: inline-flex; align-items: center; }
+    .btn-logout:hover { background: var(--warna-aksen); color: var(--warna-gelap); }
 
-    /* Tombol biasa (Simpan, Kembali, Tambah Barang): tinggi minimal 44px */
-    .btn {
-        font-size: 1rem;
-        min-height: 44px;
-    }
-
-    /* Tombol kecil di tabel (Edit, Hapus): dibuat tidak terlalu mungil,
-       tapi tetap lebih rendah supaya baris tabel tidak terlalu tinggi */
-    .btn.btn-sm {
-        font-size: 0.95rem;
-        min-height: 36px;
-        padding: 4px 14px;
-    }
-
-    /* Label status (Barang Masuk / Barang Keluar): dari sekitar 12px jadi 14px */
-    .badge {
-        font-size: 0.875rem;
-        padding: 6px 10px;
+    /* Isi halaman muncul pelan-pelan */
+    body > .container { animation: muncul 0.45s ease both; }
+    @keyframes muncul { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+    @media (prefers-reduced-motion: reduce) {
+        body > .container { animation: none; }
+        * { transition: none !important; }
     }
 </style>
 
-<!-- Bootstrap class:
-     navbar            : komponen navigasi
-     navbar-expand-lg  : menu terbuka penuh di layar besar, jadi tombol hamburger di HP
-     navbar-dark       : teks otomatis terang karena latar gelap
-     (class position-sticky, top-3, z-3 dihapus karena sudah diatur di CSS di atas) -->
-<nav class="navbar navbar-expand-lg navbar-dark navbar-wms">
-
-    <!-- container-fluid = lebar penuh layar -->
+<nav class="navbar navbar-expand-lg navbar-dark navbar-kantin">
     <div class="container-fluid">
+        <a class="navbar-brand" href="menu.php">MY-KANTIN</a>
 
-        <!-- Logo, klik akan membuka menu.php -->
-        <a class="navbar-brand" href="menu.php">WMS</a>
-
-        <!-- Tombol hamburger (☰) yang muncul di layar kecil.
-             data-bs-target menunjuk ke id="navbarMenu" di bawah -->
-        <button class="navbar-toggler" type="button"
-                data-bs-toggle="collapse" data-bs-target="#navbarMenu">
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMenu" aria-label="Buka menu">
             <span class="navbar-toggler-icon"></span>
         </button>
 
-        <!-- Isi menu yang bisa dilipat di layar kecil -->
         <div class="collapse navbar-collapse" id="navbarMenu">
-
-            <!-- me-auto = mendorong sisa ruang ke kanan, jadi menu rata kiri -->
             <ul class="navbar-nav me-auto">
-
-                <!-- Setiap link punya kode PHP kecil yang menambahkan class "active"
-                     kalau halaman yang sedang dibuka sama dengan tujuan link itu -->
-                <li class="nav-item">
-                    <a class="nav-link <?= $halaman == 'dashboard.php' ? 'active' : '' ?>" href="dashboard.php">
-                        Dashboard
-                    </a>
-                </li>
-
-                <li class="nav-item">
-                    <a class="nav-link <?= $halaman == 'barang.php' ? 'active' : '' ?>" href="barang.php">
-                        Data Barang
-                    </a>
-                </li>
-
-                <li class="nav-item">
-                    <!-- Link sebelumnya order.html, saya samakan dengan menu.php (tambah_barang.php).
-                         Kalau order.html memang yang kamu mau, kembalikan di sini. -->
-                    <a class="nav-link <?= $halaman == 'tambah_barang.php' ? 'active' : '' ?>" href="tambah_barang.php">
-                        Tambah Barang
-                    </a>
-                </li>
-
-                <li class="nav-item">
-                    <a class="nav-link <?= $halaman == 'barang_masuk.php' ? 'active' : '' ?>" href="barang_masuk.php">
-                        Barang Masuk
-                    </a>
-                </li>
-
-                <li class="nav-item">
-                    <a class="nav-link <?= $halaman == 'barang_keluar.php' ? 'active' : '' ?>" href="barang_keluar.php">
-                        Barang Keluar
-                    </a>
-                </li>
-
-                <li class="nav-item">
-                    <a class="nav-link <?= $halaman == 'riwayat.php' ? 'active' : '' ?>" href="riwayat.php">
-                        Riwayat
-                    </a>
-                </li>
+                <?php foreach ($menu_nav as $file => $label): ?>
+                    <li class="nav-item">
+                        <a class="nav-link<?= $halaman_nav === $file ? ' active' : '' ?>" href="<?= $file ?>">
+                            <?= $label ?>
+                            <?php if ($file === 'notifikasi.php' && $notif_nav > 0): ?>
+                                <span class="badge rounded-pill bg-warning text-dark"><?= (int) $notif_nav ?></span>
+                            <?php endif; ?>
+                        </a>
+                    </li>
+                <?php endforeach; ?>
             </ul>
 
-            <!-- Tombol logout di sisi kanan.
-                 $_SESSION['username'] = nama user yang sedang login.
-                 htmlspecialchars() mengamankan teks dari kode HTML berbahaya.
-                 Catatan: halaman yang memanggil navbar ini harus sudah memanggil
-                 cek_login.php lebih dulu (supaya session sudah aktif). -->
-            <a class="btn btn-logout" href="logout.php">
-                Logout (<?= htmlspecialchars($_SESSION['username']) ?>)
-            </a>
+            <div class="d-flex gap-2 align-items-center flex-wrap py-2 py-lg-0">
+                <span class="chip-user">
+                    <span class="avatar" aria-hidden="true"><?= htmlspecialchars($inisial_nav) ?></span>
+                    <span class="d-none d-xl-inline"><?= htmlspecialchars($nama_nav) ?></span>
+                </span>
+                <button type="button" class="btn-tema-nav" id="tombolTemaNav">🌙 Malam</button>
+                <a class="btn-logout" href="logout.php">Logout</a>
+            </div>
         </div>
     </div>
 </nav>
+
+<script>
+(function () {
+    var root = document.documentElement;
+    var tombol = document.getElementById('tombolTemaNav');
+
+    function terapkan(t) {
+        root.setAttribute('data-tema', t);
+        root.setAttribute('data-bs-theme', t === 'malam' ? 'dark' : 'light');
+        tombol.textContent = (t === 'malam') ? '☀️ Pagi' : '🌙 Malam';
+    }
+    terapkan(root.getAttribute('data-tema'));
+
+    tombol.addEventListener('click', function () {
+        var baru = (root.getAttribute('data-tema') === 'malam') ? 'pagi' : 'malam';
+        terapkan(baru);
+        try { localStorage.setItem('tema', baru); } catch (e) {}
+    });
+})();
+</script>
+<?php include 'efek.php'; ?>

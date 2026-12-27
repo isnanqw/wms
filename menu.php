@@ -1,356 +1,550 @@
 <?php
-// Memanggil file cek_login.php.
-// Isinya biasanya session_start() + pengecekan: kalau belum login, user dilempar ke login.php.
-// Karena itu, halaman menu ini hanya bisa dibuka setelah login.
+// Halaman ini hanya bisa dibuka setelah login (cek_login.php melempar ke login.php kalau belum).
 include 'cek_login.php';
+include_once 'koneksi.php';
+
+date_default_timezone_set('Asia/Jakarta');
+
+// Data user dari session (disimpan oleh login.php)
+$nama   = $_SESSION['nama'] ?? $_SESSION['username'];
+$peran  = $_SESSION['peran'] ?? 'pembeli';
+$idUser = (int) $_SESSION['user_id'];
+
+// Fungsi kecil untuk menjalankan query aman (prepared statement), hasilnya berupa array
+function ambil($koneksi, $sql, $tipe = '', ...$param) {
+    $stmt = mysqli_prepare($koneksi, $sql);
+    if ($tipe !== '') {
+        mysqli_stmt_bind_param($stmt, $tipe, ...$param);
+    }
+    mysqli_stmt_execute($stmt);
+    return mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC);
+}
+
+// ---------- Kalimat sapaan & kategori yang diutamakan, menurut jam ----------
+$jam = (int) date('G');
+if ($jam < 11)      { $sesi = 'pagi';  $sapa = 'Sarapan dulu,';        $tanda = '.'; $utamakan = ['Makanan', 'Minuman']; }
+elseif ($jam < 15)  { $sesi = 'siang'; $sapa = 'Waktunya makan siang,'; $tanda = '.'; $utamakan = ['Makanan']; }
+elseif ($jam < 18)  { $sesi = 'sore';  $sapa = 'Ngemil sore,';         $tanda = '.'; $utamakan = ['Camilan', 'Minuman']; }
+else                { $sesi = 'malam'; $sapa = 'Masih lapar,';         $tanda = '?'; $utamakan = ['Camilan', 'Makanan']; }
+
+$hari  = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][date('w')];
+$bulan = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'][(int) date('n')];
+$tanggal = $hari . ', ' . date('j') . ' ' . $bulan;
+
+// ---------- Rekomendasi: menu yang paling sering dipesan ----------
+$daftar = ambil($koneksi, "
+    SELECT m.nama_menu, m.harga, k.nama_kategori, COALESCE(SUM(d.jumlah), 0) AS terjual
+    FROM menu m
+    JOIN kategori k ON k.id_kategori = m.id_kategori
+    LEFT JOIN detail_pesanan d ON d.id_menu = m.id_menu
+    WHERE m.tersedia = 1
+    GROUP BY m.id_menu, m.nama_menu, m.harga, k.nama_kategori
+    ORDER BY terjual DESC, m.nama_menu
+    LIMIT 12");
+
+// Kategori yang cocok dengan waktu makan dinaikkan ke atas (urutan lain tetap)
+usort($daftar, function ($a, $b) use ($utamakan) {
+    return (int) in_array($b['nama_kategori'], $utamakan) <=> (int) in_array($a['nama_kategori'], $utamakan);
+});
+$rekomendasi = array_slice($daftar, 0, 5);
+
+// ---------- Info singkat sesuai peran ----------
+$notifBaru = (int) ambil($koneksi, "SELECT COUNT(*) AS n FROM notifikasi WHERE id_user = ? AND sudah_dibaca = 0", 'i', $idUser)[0]['n'];
+
+$labelStatus  = ['menunggu' => 'menunggu diproses', 'disiapkan' => 'sedang disiapkan', 'siap' => 'siap diambil'];
+$pesananAktif = null;
+$perluProses  = 0;
+if ($peran === 'penjual') {
+    $perluProses = (int) ambil($koneksi, "SELECT COUNT(*) AS n FROM pesanan WHERE status <> 'selesai'")[0]['n'];
+} else {
+    $baris = ambil($koneksi, "SELECT no_antrean, status FROM pesanan WHERE id_user = ? AND status <> 'selesai' ORDER BY created_at DESC LIMIT 1", 'i', $idUser);
+    $pesananAktif = $baris[0] ?? null;
+}
 ?>
 <!DOCTYPE html>
-<!-- Memberi tahu browser bahwa ini dokumen HTML5 -->
-<html lang="en">
+<html lang="id">
 <head>
-    <!-- Agar karakter (huruf, simbol) tampil benar -->
     <meta charset="UTF-8">
-
-    <!-- Agar tampilan menyesuaikan lebar layar HP / laptop (responsive) -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My-Kantin</title>
+    <link rel="icon" href="kampus-pagi.jpg">
 
-    <!-- Judul yang tampil di tab browser -->
-    <title>Menu - WMS</title>
-
-    <!-- Ikon kecil di tab browser (favicon) -->
-    <link rel="icon" href="gudang.png">
-
-    <!-- Memuat Bootstrap CSS dari internet (CDN) supaya kita bisa pakai class siap pakai -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
 
     <style>
-        /* ==========================================================
-           VARIABEL WARNA
-           Ditaruh di satu tempat. Mau ganti tema? Cukup ubah di sini
-           dan seluruh halaman ikut berubah.
-           ========================================================== */
+        /* ===== WARNA (sama dengan login.php) ===== */
         :root {
-            --warna-utama: #7c3aed;      /* ungu terang untuk tombol & aksen */
-            --warna-gelap: #1a1033;      /* ungu sangat gelap untuk overlay */
-            --warna-aksen: #fbbf24;      /* kuning, mengingatkan pada forklift/gudang */
+            --warna-utama: #c2410c;
+            --warna-gelap: #10261f;
+            --warna-aksen: #f4b942;
+
+            /* Mode malam (bawaan) */
+            --latar:  #0e1a15;
+            --teks:   #f2efe6;
+            --redup:  #a9b5ad;
+            --garis:  #27413a;
+        }
+        /* Mode pagi */
+        :root[data-tema="pagi"] {
+            --latar:  #fbf6ee;
+            --teks:   #10261f;
+            --redup:  #5d665f;
+            --garis:  #e8dfd0;
         }
 
-        /* Font untuk seluruh halaman. Jika Arial tidak ada, browser pakai font cadangan setelahnya */
         body {
             font-family: Arial, Helvetica, sans-serif;
-            font-size: 16px;      /* ukuran teks dasar yang nyaman dibaca */
-            line-height: 1.5;     /* jarak antar baris */
+            font-size: 16px;
+            line-height: 1.5;
+            background: var(--latar);
+            color: var(--teks);
+            transition: background-color 0.6s, color 0.6s;
         }
 
-        /* ==========================================================
-           NAVBAR
-           ========================================================== */
-
-        /* Navbar dibuat ungu gelap, ditambah garis tipis di bawahnya */
-        .navbar-wms {
+        /* ===== NAVBAR ===== */
+        .navbar-kantin {
             background-color: var(--warna-gelap);
             border-bottom: 2px solid var(--warna-utama);
         }
-
-        /* Teks logo "WMS" dibuat tebal dan ada jarak antar huruf */
-        .navbar-wms .navbar-brand {
+        .navbar-kantin .navbar-brand {
             font-weight: 800;
             letter-spacing: 2px;
             color: var(--warna-aksen);
         }
-
-        /* Efek saat kursor diarahkan ke link menu:
-           latar jadi ungu transparan dan sudutnya membulat.
-           transition = perubahan warna berjalan halus, tidak tiba-tiba. */
-        .navbar-wms .nav-link {
-            font-size: 1.05rem;   /* sekitar 17px */
-            padding: 10px 14px;   /* area klik lebih luas */
+        .navbar-kantin .nav-link {
+            padding: 10px 14px;
             border-radius: 8px;
-            margin: 0 2px;
             transition: background-color 0.2s;
         }
-        .navbar-wms .nav-link:hover {
-            background-color: rgba(124, 58, 237, 0.45);
-        }
+        .navbar-kantin .nav-link:hover { background-color: rgba(194, 65, 12, 0.45); }
 
-        /* Tombol Logout: kuning mengikuti variabel --warna-aksen
-           (sebelumnya memakai kuning bawaan Bootstrap yang tidak ikut variabel) */
-        .btn-logout {
-            color: var(--warna-aksen);
+        .btn-logout, .btn-tema {
             border: 2px solid var(--warna-aksen);
             border-radius: 50px;
-            padding: 8px 20px;
+            color: var(--warna-aksen);
             font-weight: 600;
+            padding: 6px 18px;
+            min-height: 44px;
+            background: none;
             transition: background-color 0.2s, color 0.2s;
         }
-        .btn-logout:hover {
+        .btn-logout:hover, .btn-tema:hover { background-color: var(--warna-aksen); color: var(--warna-gelap); }
+        .btn-tema { border-color: rgba(255, 255, 255, 0.4); color: #fff; }
+
+        /* ===== HERO: foto kampus, teks rata kiri ===== */
+        .hero {
+            position: relative;
+            min-height: 100vh;
+            min-height: 100dvh;
+            display: flex;
+            align-items: flex-end;           /* teks di bagian bawah, foto kelihatan di atasnya */
+            color: #fff;
+            overflow: hidden;
+            background: var(--warna-gelap);
+        }
+        /* Dua foto ditumpuk, berganti dengan efek pudar saat mode berubah */
+        .latar-hero {
+            position: absolute;
+            inset: 0;
+            background-size: cover;
+            background-position: 55% center;
+            transition: opacity 0.9s ease;
+        }
+        #hero-malam { background-image: url("kampus-malam.jpg"); opacity: 1; }
+        #hero-pagi  { background-image: url("kampus-pagi.jpg");  opacity: 0; }
+        :root[data-tema="pagi"] #hero-malam { opacity: 0; }
+        :root[data-tema="pagi"] #hero-pagi  { opacity: 1; }
+
+        /* Bayangan gelap hanya di sisi kiri dan bawah, tempat teks berada */
+        .hero::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            background:
+                linear-gradient(0deg, rgba(8, 20, 15, 0.92) 0%, rgba(8, 20, 15, 0) 55%),
+                linear-gradient(90deg, rgba(8, 20, 15, 0.7) 0%, rgba(8, 20, 15, 0) 65%);
+        }
+        .hero .container { position: relative; z-index: 2; padding-top: 3rem; padding-bottom: 3.5rem; }
+
+        .hero-label {
+            margin: 0 0 14px;
+            font-size: 0.95rem;
+            letter-spacing: 1px;
+            color: rgba(255, 255, 255, 0.85);
+        }
+        /* Judul memakai huruf serif supaya terasa seperti papan kantin, bukan template */
+        .hero-judul {
+            font-family: Georgia, "Times New Roman", serif;
+            font-size: clamp(2.6rem, 8vw, 5rem);
+            font-weight: 700;
+            line-height: 1.05;
+            margin: 0 0 18px;
+        }
+        .hero-judul span { color: var(--warna-aksen); }
+        .hero-isi { max-width: 30rem; font-size: 1.1rem; color: rgba(255, 255, 255, 0.92); }
+
+        .btn-utama {
             background-color: var(--warna-aksen);
             color: var(--warna-gelap);
-        }
-
-        /* ==========================================================
-           HERO (bagian besar paling atas)
-           ========================================================== */
-        .hero {
-            /* Tinggi minimal = tinggi layar dikurangi tinggi navbar (sekitar 70px) */
-            min-height: calc(100vh - 70px);
-
-            /* Dua lapis background (dipisah koma).
-               Lapis 1 (atas): gradasi ungu transparan, supaya teks putih mudah dibaca.
-               Lapis 2 (bawah): foto gudang.
-               Perbaikan dari kode lama: background-image tidak boleh diisi "white". */
-            background-image:
-                linear-gradient(120deg, rgba(26, 16, 51, 0.92), rgba(124, 58, 237, 0.55)),
-                url("images/warehouse.jpeg");
-
-            /* Warna cadangan kalau foto gagal dimuat (path salah / file tidak ada) */
-            background-color: var(--warna-gelap);
-
-            background-size: cover;       /* foto menutupi seluruh area tanpa gepeng */
-            background-position: center;  /* bagian tengah foto yang ditampilkan */
-            color: white;                 /* warna teks default di dalam hero */
-
-            /* Flexbox: isi hero otomatis berada di tengah secara vertikal */
-            display: flex;
-            align-items: center;
-        }
-
-        /* Garis kuning pendek di sebelah kiri teks sapaan sebagai hiasan */
-        .hero-sapaan {
-            border-left: 5px solid var(--warna-aksen);
-            padding-left: 12px;
-            letter-spacing: 3px;
-            font-size: 1rem;
-        }
-
-        /* Judul besar. clamp(min, ideal, max) = ukuran font menyesuaikan lebar layar
-           tapi tidak lebih kecil dari 2.5rem dan tidak lebih besar dari 4.5rem */
-        .hero-judul {
-            font-size: clamp(2.5rem, 7vw, 4.5rem);
-            font-weight: 800;
-            line-height: 1.1;
-        }
-
-        /* Teks "Management System" diberi warna kuning supaya menonjol */
-        .teks-aksen {
-            color: var(--warna-aksen);
-        }
-
-        /* Tombol utama: ungu, bulat, dan sedikit naik saat disentuh kursor */
-        .btn-wms {
-            background-color: var(--warna-utama);
             border: none;
-            color: white;
-            border-radius: 50px;           /* 50px = ujung tombol benar-benar bulat */
-            padding: 12px 32px;
-            min-height: 48px;      /* tinggi tombol cukup untuk ditekan */
-            font-weight: 600;
+            border-radius: 50px;
+            padding: 12px 30px;
+            min-height: 48px;
+            font-weight: 700;
             transition: transform 0.2s, box-shadow 0.2s;
         }
-        .btn-wms:hover {
-            color: white;
-            transform: translateY(-3px);   /* naik 3px */
-            box-shadow: 0 8px 20px rgba(124, 58, 237, 0.5);  /* bayangan ungu */
+        .btn-utama:hover {
+            color: var(--warna-gelap);
+            background-color: var(--warna-aksen);
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(244, 185, 66, 0.4);
+        }
+        .tautan-putih { color: #fff; font-weight: 600; text-underline-offset: 4px; }
+        .tautan-putih:hover { color: var(--warna-aksen); }
+
+        /* ===== PAPAN REKOMENDASI ===== */
+        .papan-wrap { padding: 4rem 0 5rem; }
+        .papan-label { color: var(--redup); font-size: 0.95rem; letter-spacing: 1px; margin-bottom: 6px; }
+        .papan-judul {
+            font-family: Georgia, "Times New Roman", serif;
+            font-size: clamp(1.8rem, 4vw, 2.6rem);
+            line-height: 1.15;
+            margin: 0 0 14px;
+        }
+        .papan-ket { color: var(--redup); max-width: 26rem; }
+
+        .kotak-info {
+            margin-top: 22px;
+            padding: 14px 16px;
+            border-left: 4px solid var(--warna-aksen);
+            background: rgba(194, 65, 12, 0.12);
+            border-radius: 0 12px 12px 0;
+        }
+        .kotak-info a { color: var(--teks); font-weight: 700; text-underline-offset: 3px; }
+
+        /* Daftar seperti papan menu kantin: nomor, nama ..... harga */
+        .papan { list-style: none; margin: 0; padding: 0; }
+        .papan li { display: flex; align-items: baseline; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--garis); }
+        .papan .no {
+            flex: none;
+            width: 2.4rem;
+            font-family: Georgia, "Times New Roman", serif;
+            font-size: 1.5rem;
+            color: var(--warna-utama);
+        }
+        :root:not([data-tema="pagi"]) .papan .no { color: var(--warna-aksen); }
+        .papan .nm { font-size: 1.15rem; font-weight: 700; }
+        .papan .nm small { display: block; font-weight: 400; font-size: 0.9rem; color: var(--redup); }
+        .papan .titik { flex: 1; align-self: flex-end; margin-bottom: 8px; border-bottom: 2px dotted var(--garis); min-width: 16px; }
+        .papan .hg { font-weight: 700; white-space: nowrap; }
+
+        @media (prefers-reduced-motion: reduce) {
+            .latar-hero, body { transition: none; }
+        }
+    
+        /* ===== NAVBAR: TRANSPARAN DI AWAL, BERISI SETELAH DI-SCROLL ===== */
+        .navbar-kantin {
+            position: fixed; top: 0; left: 0; right: 0; z-index: 1030;
+            background-color: transparent;
+            border-bottom: 2px solid transparent;
+            transition: background-color .35s, border-color .35s, box-shadow .35s;
+        }
+        .navbar-kantin.terscroll {
+            background-color: rgba(16, 38, 31, .96);
+            border-bottom-color: var(--warna-utama);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
+        }
+        /* Tulisan tetap terbaca di atas foto saat navbar masih transparan */
+        .navbar-kantin:not(.terscroll) .navbar-brand,
+        .navbar-kantin:not(.terscroll) .nav-link { text-shadow: 0 1px 8px rgba(0, 0, 0, .6); }
+        /* Menu hamburger di HP yang terbuka diberi latar sendiri */
+        .navbar-kantin .navbar-collapse.show,
+        .navbar-kantin .navbar-collapse.collapsing {
+            background: rgba(16, 38, 31, .97); border-radius: 14px; padding: 8px 12px; margin-top: 8px;
         }
 
-        /* ==========================================================
-           KARTU PINTASAN (Data Barang, Barang Masuk, dst.)
-           ========================================================== */
-        .kartu-menu {
-            display: block;                /* seluruh kartu bisa diklik, bukan hanya teksnya */
-            /* Latar ungu gelap transparan supaya teks putih kontrasnya tinggi */
-            background-color: rgba(26, 16, 51, 0.6);
-            border: 1px solid rgba(255, 255, 255, 0.3);
-            border-radius: 16px;
-            padding: 22px;
-            color: white;
-            text-decoration: none;         /* hilangkan garis bawah link */
-            backdrop-filter: blur(6px);    /* efek kaca buram di belakang kartu */
-            transition: background-color 0.2s, transform 0.2s;
+        /* ===== SLIDER FOTO: geser dengan jari / mouse, dan jalan sendiri ===== */
+        :root { --foto: url("kampus-malam.jpg"); }
+        :root[data-tema="pagi"] { --foto: url("kampus-pagi.jpg"); }
+        .slider {
+            position: absolute; inset: 0; z-index: 0;
+            display: flex; overflow-x: auto; overflow-y: hidden;
+            scroll-snap-type: x mandatory;            /* geseran berhenti tepat di satu foto */
+            overscroll-behavior-x: contain;
+            scrollbar-width: none; cursor: grab;
         }
-        .kartu-menu:hover {
-            background-color: rgba(124, 58, 237, 0.55);
-            color: white;
-            transform: translateY(-4px);
+        .slider::-webkit-scrollbar { display: none; }
+        .slider.menyeret { cursor: grabbing; scroll-snap-type: none; }
+        .slide { flex: 0 0 100%; height: 100%; scroll-snap-align: center; position: relative; overflow: hidden; }
+        .slide > i {
+            position: absolute; inset: 0;
+            background-image: var(--foto-slide, var(--foto));
+            background-repeat: no-repeat; background-size: cover;
+            background-position: var(--px) var(--py);
+            transform-origin: var(--px) var(--py);
+            transform: scale(var(--zm));
+            transition: transform 7s ease-out;
         }
+        .slide.aktif > i { transform: scale(calc(var(--zm) * 1.08)); }   /* zoom pelan saat slide tampil */
 
-        /* Emoji / ikon di atas judul kartu */
-        .kartu-menu .ikon {
-            font-size: 2rem;
-        }
+        /* Teks di atas foto tidak menghalangi geseran; hanya tombol dan tautan yang bisa diklik */
+        .hero .container { pointer-events: none; }
+        .hero .container a, .hero .container .btn { pointer-events: auto; }
 
-        /* Judul kartu (Dashboard, Data Barang, dst.) */
-        .kartu-menu strong {
-            font-size: 1.15rem;   /* sekitar 18px */
+        /* Titik penunjuk foto */
+        .titik { position: absolute; right: 14px; bottom: 22px; z-index: 3; display: flex; gap: 2px; }
+        .titik button { width: 28px; height: 28px; padding: 0; border: 0; background: none; display: grid; place-items: center; }
+        .titik button::after {
+            content: ""; width: 9px; height: 9px; border-radius: 9px;
+            background: rgba(255, 255, 255, .55); transition: width .3s, background-color .3s;
         }
-
-        /* Teks keterangan di dalam kartu: dinaikkan dari 14px ke 15px dan dibuat lebih terang */
-        .kartu-menu small {
-            font-size: 0.95rem;
-            color: rgba(255, 255, 255, 0.92);
-        }
+        .titik button.aktif::after { width: 24px; background: var(--warna-aksen); }
+        @media (max-width: 991.98px) { body.ada-tab .titik { bottom: calc(6rem + env(safe-area-inset-bottom)); } }
+        @media (prefers-reduced-motion: reduce) { .slide > i { transition: none; } .navbar-kantin { transition: none; } }
     </style>
+
+    <script>
+        /* Pengaturan jam mode pagi / malam (sama dengan login.php, pilihan tema juga dibagi) */
+        var JAM_PAGI_MULAI = 6, JAM_PAGI_SELESAI = 18;
+        var root = document.documentElement;
+
+        function temaDariJam() {
+            var jam = new Date().getHours();
+            return (jam >= JAM_PAGI_MULAI && jam < JAM_PAGI_SELESAI) ? 'pagi' : 'malam';
+        }
+        function bacaPilihan() { try { return localStorage.getItem('tema'); } catch (e) { return null; } }
+        function terapkanTema(tema) {
+            root.setAttribute('data-tema', tema);
+            var t = document.getElementById('tombolTema');
+            if (t) t.textContent = (tema === 'pagi') ? '🌙 Mode malam' : '☀️ Mode pagi';
+        }
+        terapkanTema(bacaPilihan() || temaDariJam());
+
+        document.addEventListener('DOMContentLoaded', function () {
+            terapkanTema(root.getAttribute('data-tema'));
+            document.getElementById('tombolTema').addEventListener('click', function () {
+                var baru = (root.getAttribute('data-tema') === 'pagi') ? 'malam' : 'pagi';
+                terapkanTema(baru);
+                try { localStorage.setItem('tema', baru); } catch (e) {}
+            });
+        });
+    </script>
 </head>
 <body>
+<?php include 'efek.php'; ?>
 
-    <!-- ==========================================================
-         NAVBAR
-         Bootstrap class:
-         - navbar              : komponen navigasi
-         - navbar-expand-lg    : menu terbuka penuh di layar besar, jadi tombol hamburger di HP
-         - navbar-dark         : teks otomatis terang karena latar gelap
-         ========================================================== -->
-    <nav class="navbar navbar-expand-lg navbar-dark navbar-wms">
-        <!-- container-fluid = lebar penuh layar -->
+    <!-- ===== NAVBAR: isi menu berbeda untuk pembeli dan penjual ===== -->
+    <nav class="navbar navbar-expand-lg navbar-dark navbar-kantin">
         <div class="container-fluid">
+            <a class="navbar-brand" href="menu.php">MY-KANTIN</a>
 
-            <!-- Logo / nama aplikasi, klik akan kembali ke menu.php -->
-            <a class="navbar-brand" href="menu.php">WMS</a>
-
-            <!-- Tombol hamburger (☰) yang muncul di layar kecil.
-                 data-bs-target menunjuk ke id="navbarMenu" di bawah -->
-            <button class="navbar-toggler" type="button"
-                    data-bs-toggle="collapse" data-bs-target="#navbarMenu">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMenu" aria-label="Buka menu">
                 <span class="navbar-toggler-icon"></span>
             </button>
 
-            <!-- Isi menu yang bisa dilipat di layar kecil -->
             <div class="collapse navbar-collapse" id="navbarMenu">
-
-                <!-- me-auto = mendorong sisa ruang ke kanan, jadi menu rata kiri -->
                 <ul class="navbar-nav me-auto">
-
+                    <?php if ($peran === 'penjual'): ?>
+                        <li class="nav-item"><a class="nav-link" href="dashboard.php">Dashboard</a></li>
+                        <li class="nav-item"><a class="nav-link" href="pesanan_masuk.php">Pesanan masuk</a></li>
+                        <li class="nav-item"><a class="nav-link" href="pesanan_keluar.php">Pesanan keluar</a></li>
+                        <li class="nav-item"><a class="nav-link" href="riwayat.php">Riwayat</a></li>
+                        <li class="nav-item"><a class="nav-link" href="kelola_menu.php">Kelola menu</a></li>
+                    <?php else: ?>
+                        <li class="nav-item"><a class="nav-link" href="pesan.php">Pesan</a></li>
+                        <li class="nav-item"><a class="nav-link" href="riwayat.php">Pesanan saya</a></li>
+                    <?php endif; ?>
                     <li class="nav-item">
-                        <a class="nav-link" href="dashboard.php">Dashboard</a>
-                    </li>
-
-                    <li class="nav-item">
-                        <a class="nav-link" href="barang.php">Data Barang</a>
-                    </li>
-
-                    <li class="nav-item">
-                        <a class="nav-link" href="tambah_barang.php">Tambah Barang</a>
-                    </li>
-
-                    <li class="nav-item">
-                        <a class="nav-link" href="barang_masuk.php">Barang Masuk</a>
-                    </li>
-
-                    <li class="nav-item">
-                        <a class="nav-link" href="barang_keluar.php">Barang Keluar</a>
-                    </li>
-
-                    <li class="nav-item">
-                        <a class="nav-link" href="riwayat.php">Riwayat</a>
+                        <a class="nav-link" href="notifikasi.php">
+                            Notifikasi
+                            <?php if ($notifBaru > 0): ?>
+                                <span class="badge rounded-pill bg-warning text-dark"><?= $notifBaru ?></span>
+                            <?php endif; ?>
+                        </a>
                     </li>
                 </ul>
 
-                <!-- Tombol logout di sisi kanan.
-                     $_SESSION['username'] = nama user yang sedang login (disimpan saat login).
-                     htmlspecialchars() = pengaman agar karakter aneh di username
-                     tidak dibaca sebagai kode HTML (mencegah serangan XSS). -->
-                <a class="btn btn-logout" href="logout.php">
-                    Logout (<?= htmlspecialchars($_SESSION['username']) ?>)
-                </a>
+                <div class="d-flex gap-2 align-items-center flex-wrap py-2 py-lg-0">
+                    <button type="button" class="btn-tema" id="tombolTema">☀️ Mode pagi</button>
+                    <a class="btn btn-logout" href="logout.php">Logout (<?= htmlspecialchars($_SESSION['username']) ?>)</a>
+                </div>
             </div>
         </div>
     </nav>
 
-    <!-- ==========================================================
-         HERO: bagian sambutan di halaman utama
-         ========================================================== -->
+    <!-- ===== HERO ===== -->
     <section class="hero">
+        <?php
+        // ===== DAFTAR FOTO SLIDER =====
+        // Slide 1-5: foto kampus bawaan yang dipotong ke bagian berbeda (panorama, gerbang, masjid, lapangan, gedung).
+        //            Fotonya ikut mode pagi / malam. px dan py = titik fokus, zm = seberapa besar diperbesar.
+        // Mau menambah foto sendiri? Simpan di folder yang sama dengan nama slide-1.jpg, slide-2.jpg, dst.
+        // (boleh jpg, jpeg, png, webp). Foto itu otomatis ikut menjadi slide, tanpa mengubah kode.
+        $slides = [
+            ['px' => '55%', 'py' => '50%', 'zm' => 1],
+            ['px' => '54%', 'py' => '66%', 'zm' => 1.7],
+            ['px' => '31%', 'py' => '62%', 'zm' => 1.7],
+            ['px' => '74%', 'py' => '68%', 'zm' => 1.7],
+            ['px' => '50%', 'py' => '40%', 'zm' => 1.35],
+        ];
+        $ada_brace = defined('GLOB_BRACE');
+        $foto_sendiri = glob(__DIR__ . ($ada_brace ? '/slide-*.{jpg,jpeg,png,webp}' : '/slide-*.jpg'), $ada_brace ? GLOB_BRACE : 0) ?: [];
+        natsort($foto_sendiri);
+        foreach ($foto_sendiri as $f) {
+            $slides[] = ['px' => '50%', 'py' => '50%', 'zm' => 1, 'foto' => basename($f)];
+        }
+        ?>
+        <div class="slider" id="slider" aria-roledescription="carousel" aria-label="Foto kampus">
+            <?php foreach ($slides as $k => $sl): ?>
+                <div class="slide<?= $k === 0 ? ' aktif' : '' ?>" role="group" aria-label="Foto <?= $k + 1 ?>">
+                    <i style="--px:<?= $sl['px'] ?>;--py:<?= $sl['py'] ?>;--zm:<?= $sl['zm'] ?>;<?= isset($sl['foto']) ? "--foto-slide:url('" . rawurlencode($sl['foto']) . "');" : '' ?>"></i>
+                </div>
+            <?php endforeach; ?>
+        </div>
+        <div class="titik" aria-label="Pilih foto">
+            <?php foreach ($slides as $k => $sl): ?>
+                <button type="button" data-ke="<?= $k ?>" class="<?= $k === 0 ? 'aktif' : '' ?>" aria-label="Foto <?= $k + 1 ?>"></button>
+            <?php endforeach; ?>
+        </div>
 
-        <!-- container = konten dibatasi lebarnya dan berada di tengah.
-             py-5 = jarak atas-bawah supaya tidak mepet -->
-        <div class="container py-5">
+        <div class="container">
+            <p class="hero-label">Kantin Kampus Pelita Bangsa &middot; <?= $tanggal ?></p>
 
-            <!-- Teks sapaan kecil.
-                 text-uppercase = HURUF BESAR semua, fw-bold = tebal -->
-            <p class="text-uppercase fw-bold hero-sapaan">Selamat Datang di</p>
-
-            <!-- Judul utama. <br> = pindah baris -->
             <h1 class="hero-judul">
-                Warehouse<br>
-                <span class="teks-aksen">Management System</span>
+                Selamat datang di<br>
+                <span>My-Kantin</span>
             </h1>
 
-            <!-- Paragraf penjelasan. lead = ukuran teks sedikit lebih besar.
-                 col-lg-6 = di layar besar lebarnya setengah saja agar nyaman dibaca. -->
-            <p class="lead col-lg-6 mt-3">
-                Kelola stok barang, transaksi, dan data gudang
-                dengan lebih mudah, cepat, dan efisien.
-            </p>
+            <?php if ($peran === 'penjual'): ?>
+                <p class="hero-isi">Pesan makan dan minuman jadi mudah di My-Kantin.</p>
+                <a href="dashboard.php" class="btn btn-utama">Buka dashboard</a>
+                <a href="kelola_menu.php" class="tautan-putih ms-3">Kelola menu</a>
+            <?php else: ?>
+                <p class="hero-isi">Pesan makan dan minuman jadi mudah di My-Kantin.</p>
+                <a href="pesan.php" class="btn btn-utama">Pesan sekarang</a>
+                <a href="riwayat.php" class="tautan-putih ms-3">Pesanan saya</a>
+            <?php endif; ?>
+        </div>
+    </section>
 
-            <!-- Tombol aksi utama.
-                 Tombol "Login" lama dihapus karena halaman ini sudah dilindungi cek_login.php,
-                 artinya user pasti sudah login. Diganti tombol menuju dashboard. -->
-            <a href="dashboard.php" class="btn btn-wms btn-lg mt-2">Buka Dashboard</a>
+    <!-- ===== REKOMENDASI: disesuaikan dengan jam ===== -->
+    <section class="papan-wrap">
+        <div class="container">
+            <div class="row g-5">
 
-            <!-- ======================================================
-                 KARTU PINTASAN
-                 row         = baris grid Bootstrap
-                 g-3         = jarak antar kartu
-                 col-6       = 2 kartu per baris di HP
-                 col-lg-4    = 3 kartu per baris di layar besar
-                 ====================================================== -->
-            <div class="row g-3 mt-4">
+                <div class="col-lg-5">
+                    <p class="papan-label">Rekomendasi</p>
+                    <h2 class="papan-judul">Cocok untuk hari ini</h2>
+                    <p class="papan-ket">Dipilih dari menu yang paling sering dipesan di kantin, lalu disesuaikan dengan waktu makan.</p>
 
-                <div class="col-6 col-lg-4">
-                    <a href="dashboard.php" class="kartu-menu">
-                        <div class="ikon">📊</div>
-                        <strong>Dashboard</strong><br>
-                        <small>Ringkasan gudang</small>
-                    </a>
+                    <div class="kotak-info">
+                        <?php if ($peran === 'penjual'): ?>
+                            <?php if ($perluProses > 0): ?>
+                                <strong><?= $perluProses ?> pesanan</strong> perlu diproses. <a href="dashboard.php">Buka dashboard</a>
+                            <?php else: ?>
+                                Belum ada pesanan yang perlu diproses.
+                            <?php endif; ?>
+                        <?php elseif ($pesananAktif): ?>
+                            Pesanan <strong><?= htmlspecialchars($pesananAktif['no_antrean']) ?></strong>
+                            <?= $labelStatus[$pesananAktif['status']] ?? '' ?>. <a href="riwayat.php">Lihat</a>
+                        <?php else: ?>
+                            Belum ada pesanan aktif. <a href="pesan.php">Pesan sekarang</a>
+                        <?php endif; ?>
+                    </div>
                 </div>
 
-                <div class="col-6 col-lg-4">
-                    <a href="barang.php" class="kartu-menu">
-                        <div class="ikon">📦</div>
-                        <strong>Data Barang</strong><br>
-                        <small>Lihat semua stok</small>
-                    </a>
-                </div>
-
-                <div class="col-6 col-lg-4">
-                    <a href="tambah_barang.php" class="kartu-menu">
-                        <div class="ikon">➕</div>
-                        <strong>Tambah Barang</strong><br>
-                        <small>Daftarkan barang baru</small>
-                    </a>
-                </div>
-
-                <div class="col-6 col-lg-4">
-                    <a href="barang_masuk.php" class="kartu-menu">
-                        <div class="ikon">📥</div>
-                        <strong>Barang Masuk</strong><br>
-                        <small>Catat stok datang</small>
-                    </a>
-                </div>
-
-                <div class="col-6 col-lg-4">
-                    <a href="barang_keluar.php" class="kartu-menu">
-                        <div class="ikon">📤</div>
-                        <strong>Barang Keluar</strong><br>
-                        <small>Catat stok keluar</small>
-                    </a>
-                </div>
-
-                <div class="col-6 col-lg-4">
-                    <a href="riwayat.php" class="kartu-menu">
-                        <div class="ikon">🕘</div>
-                        <strong>Riwayat</strong><br>
-                        <small>Cek transaksi lama</small>
-                    </a>
+                <div class="col-lg-7">
+                    <?php if ($rekomendasi): ?>
+                        <ol class="papan">
+                            <?php foreach ($rekomendasi as $i => $m): ?>
+                                <li>
+                                    <span class="no"><?= str_pad($i + 1, 2, '0', STR_PAD_LEFT) ?></span>
+                                    <span class="nm">
+                                        <?= htmlspecialchars($m['nama_menu']) ?>
+                                        <small>
+                                            <?= htmlspecialchars($m['nama_kategori']) ?>
+                                            <?php if ($m['terjual'] > 0): ?> &middot; dipesan <?= (int) $m['terjual'] ?> kali<?php endif; ?>
+                                        </small>
+                                    </span>
+                                    <span class="titik"></span>
+                                    <span class="hg">Rp <?= number_format($m['harga'], 0, ',', '.') ?></span>
+                                </li>
+                            <?php endforeach; ?>
+                        </ol>
+                    <?php else: ?>
+                        <p class="papan-ket">Menu belum tersedia.</p>
+                    <?php endif; ?>
                 </div>
 
             </div>
         </div>
     </section>
 
-    <!-- Memuat JavaScript Bootstrap.
-         Ditaruh paling bawah sebelum </body> supaya halaman tampil dulu baru script dimuat.
-         Script ini yang membuat tombol hamburger di HP bisa dibuka-tutup. -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js" integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
+
+    <script>
+    (function () {
+        /* --- Navbar: transparan di atas foto, berisi setelah halaman di-scroll --- */
+        var nav = document.querySelector('.navbar-kantin');
+        function cekScroll() { if (nav) nav.classList.toggle('terscroll', window.scrollY > 40); }
+        cekScroll();
+        addEventListener('scroll', cekScroll, { passive: true });
+
+        /* --- Slider foto --- */
+        var s = document.getElementById('slider');
+        if (!s) return;
+        var slides = [].slice.call(s.children);
+        var dots   = [].slice.call(document.querySelectorAll('.titik button'));
+        var n = slides.length, i = 0, timer = null, raf = 0, drag = null, terlihat = true;
+        var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        function ke(k) { i = (k + n) % n; s.scrollTo({ left: i * s.clientWidth, behavior: reduce ? 'auto' : 'smooth' }); }
+
+        /* Tandai foto yang sedang tampil (untuk titik dan zoom pelan) */
+        function tandai() {
+            var k = Math.round(s.scrollLeft / s.clientWidth);
+            i = k;
+            slides.forEach(function (x, j) { x.classList.toggle('aktif', j === k); });
+            dots.forEach(function (d, j) { d.classList.toggle('aktif', j === k); });
+        }
+        s.addEventListener('scroll', function () { cancelAnimationFrame(raf); raf = requestAnimationFrame(tandai); }, { passive: true });
+
+        /* Jalan sendiri tiap 5 detik. Berhenti saat disentuh, tab tersembunyi, atau hero tidak terlihat. */
+        function berhenti() { clearInterval(timer); timer = null; }
+        function mulai() {
+            berhenti();
+            if (reduce || n < 2 || !terlihat || document.hidden) return;
+            timer = setInterval(function () { ke(i + 1); }, 5000);
+        }
+        document.addEventListener('visibilitychange', mulai);
+        if ('IntersectionObserver' in window) {
+            new IntersectionObserver(function (e) { terlihat = e[0].isIntersecting; mulai(); }, { threshold: 0.25 }).observe(s.parentNode);
+        }
+        s.addEventListener('pointerdown', berhenti);
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) { s.addEventListener(ev, function () { setTimeout(mulai, 3000); }); });
+
+        /* Di layar sentuh geseran sudah bawaan. Untuk mouse, geser dengan menyeret. */
+        s.addEventListener('pointerdown', function (e) {
+            if (e.pointerType !== 'mouse' || e.button !== 0) return;
+            drag = { x: e.clientX, l: s.scrollLeft };
+            s.classList.add('menyeret');
+            s.setPointerCapture(e.pointerId);
+        });
+        s.addEventListener('pointermove', function (e) { if (drag) s.scrollLeft = drag.l - (e.clientX - drag.x); });
+        function lepas() {
+            if (!drag) return;
+            drag = null;
+            s.classList.remove('menyeret');
+            ke(Math.round(s.scrollLeft / s.clientWidth));
+        }
+        s.addEventListener('pointerup', lepas);
+        s.addEventListener('pointercancel', lepas);
+
+        dots.forEach(function (d) { d.addEventListener('click', function () { ke(parseInt(d.dataset.ke, 10)); mulai(); }); });
+        addEventListener('resize', function () { s.scrollTo({ left: i * s.clientWidth, behavior: 'auto' }); });
+        mulai();
+    })();
+    </script>
 </body>
 </html>
